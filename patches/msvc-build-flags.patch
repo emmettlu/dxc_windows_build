@@ -1,0 +1,113 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 96b3b11..83d6cad 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -24,6 +24,7 @@ else()
+ endif()
+ 
+ project(LLVM)
++include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/DxcMsvcOptFlags.cmake)
+ 
+ # The following only works with the Ninja generator in CMake >= 3.0.
+ set(LLVM_PARALLEL_COMPILE_JOBS "" CACHE STRING
+@@ -102,22 +103,17 @@ option(DXC_OPTIMIZE_FOR_SIZE "Use MSVC /Os for Windows Release builds" OFF)
+ 
+ # adjust link option to enable debugging from kernel mode; not compatible with incremental linking
+ if(NOT CMAKE_VERSION VERSION_LESS "3.13" AND MSVC AND NOT CMAKE_C_COMPILER_ARCHITECTURE_ID STREQUAL "ARM64EC")
+-  add_link_options(/DEBUGTYPE:CV,FIXUP,PDATA /INCREMENTAL:NO)
+ endif()
+ 
+ # enable control flow guard
+ if(WIN32)
+   if(MSVC)
+-    add_compile_options(/guard:cf)
+-    add_link_options(/guard:cf)
+   else()
+-    add_compile_options(-fcf-protection)
+   endif()
+ endif(WIN32)
+ 
+ # Enable CET Shadow Stack
+ if(MSVC AND NOT (CMAKE_C_COMPILER_ARCHITECTURE_ID MATCHES "ARM.*"))
+-  add_link_options(/CETCOMPAT)
+ endif()
+ 
+ # HLSL Change Ends
+diff --git a/cmake/DxcMsvcOptFlags.cmake b/cmake/DxcMsvcOptFlags.cmake
+new file mode 100644
+--- /dev/null
++++ b/cmake/DxcMsvcOptFlags.cmake
+@@ -0,0 +1,56 @@
++message(STATUS "dxc_windows_build: applying optimized MSVC compile/link flags (no PDB)")
++
++# Scrub PDB/debug flags if already present (HandleLLVMOptions may run later;
++# CI also patches that file; this is a belt-and-suspenders scrub for current vars).
++macro(dxc_wb_scrub_debug_flags _var)
++  if(DEFINED ${_var})
++    string(REGEX REPLACE "(^| )[/-]Z[iI7]( |$)" " " ${_var} "${${_var}}")
++    string(REGEX REPLACE "(^| )[/-]DEBUG(:[^ ]*)?( |$)" " " ${_var} "${${_var}}")
++    string(REGEX REPLACE "  +" " " ${_var} "${${_var}}")
++    string(STRIP "${${_var}}" ${_var})
++  endif()
++endmacro()
++
++foreach(_f
++    CMAKE_C_FLAGS_RELEASE CMAKE_CXX_FLAGS_RELEASE
++    CMAKE_EXE_LINKER_FLAGS_RELEASE CMAKE_SHARED_LINKER_FLAGS_RELEASE
++    CMAKE_MODULE_LINKER_FLAGS_RELEASE
++    CMAKE_C_FLAGS_RELWITHDEBINFO CMAKE_CXX_FLAGS_RELWITHDEBINFO
++    CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO
++    CMAKE_MODULE_LINKER_FLAGS_RELWITHDEBINFO)
++  dxc_wb_scrub_debug_flags(${_f})
++endforeach()
++
++add_compile_options(
++  $<$<CONFIG:Debug>:/MP>
++
++  $<$<CONFIG:Release>:/Gy>
++  $<$<CONFIG:Release>:/GL>
++  $<$<CONFIG:Release>:/Gw>
++  $<$<CONFIG:Release>:/MP>
++  $<$<CONFIG:Release>:/Oi>
++  $<$<CONFIG:Release>:/Os>
++  $<$<CONFIG:Release>:/GS->
++)
++
++add_compile_options(
++  $<$<CONFIG:RelWithDebInfo>:/Gy>
++  $<$<CONFIG:RelWithDebInfo>:/Gw>
++  $<$<CONFIG:RelWithDebInfo>:/MP>
++  $<$<CONFIG:RelWithDebInfo>:/Oi>
++  $<$<CONFIG:RelWithDebInfo>:/GS->
++)
++
++add_link_options(
++  $<$<CONFIG:Release>:/LTCG>
++  $<$<CONFIG:Release>:/MANIFEST:NO>
++  $<$<CONFIG:Release>:/MERGE:_RDATA=.rdata>
++  $<$<CONFIG:Release>:/OPT:REF>
++  $<$<CONFIG:Release>:/OPT:ICF>
++  $<$<CONFIG:Release>:/DEBUG:NONE>
++
++  $<$<CONFIG:RelWithDebInfo>:/MANIFEST:NO>
++  $<$<CONFIG:RelWithDebInfo>:/OPT:REF>
++  $<$<CONFIG:RelWithDebInfo>:/OPT:ICF>
++  $<$<CONFIG:RelWithDebInfo>:/DEBUG:NONE>
++)
+diff --git a/cmake/modules/HandleLLVMOptions.cmake b/cmake/modules/HandleLLVMOptions.cmake
+index 8fdff83..48de014 100644
+--- a/cmake/modules/HandleLLVMOptions.cmake
++++ b/cmake/modules/HandleLLVMOptions.cmake
+@@ -366,9 +366,9 @@ if( MSVC )
+   # function-level dead code elimination.
+   append("/Gy" CMAKE_C_FLAGS_RELEASE CMAKE_CXX_FLAGS_RELEASE)
+   if (NOT CMAKE_MSVC_DEBUG_INFORMATION_FORMAT)
+-    append("/Zi" CMAKE_CXX_FLAGS_RELEASE)
+-    append("/DEBUG /OPT:REF" CMAKE_SHARED_LINKER_FLAGS_RELEASE)
+-    append("/DEBUG /OPT:REF" CMAKE_EXE_LINKER_FLAGS_RELEASE)
++
++    append("/OPT:REF" CMAKE_SHARED_LINKER_FLAGS_RELEASE)
++    append("/OPT:REF" CMAKE_EXE_LINKER_FLAGS_RELEASE)
+   endif()
+ 
+   if (DXC_OPTIMIZE_FOR_SIZE)

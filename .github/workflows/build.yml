@@ -1,0 +1,134 @@
+name: Build
+
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      dxc_ref:
+        description: "DirectXShaderCompiler git ref (branch/tag/SHA)"
+        required: false
+        default: "main"
+      configuration:
+        description: "Build configuration"
+        required: false
+        default: "Release"
+        type: choice
+        options:
+          - Release
+          - RelWithDebInfo
+          - Debug
+      build_spirv:
+        description: "Enable SPIR-V codegen"
+        required: false
+        default: true
+        type: boolean
+
+env:
+  DXC_REF: ${{ inputs.dxc_ref || 'main' }}
+  CONFIGURATION: ${{ inputs.configuration || 'Release' }}
+  SPIRV: ${{ (github.event_name == 'push' || inputs.build_spirv) && 'ON' || 'OFF' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (${{ matrix.isa }})
+    strategy:
+      fail-fast: false
+      matrix:
+        isa: [AVX2, AVX512]
+    runs-on: windows-2022
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: cmd
+    env:
+      _CL_: /arch:${{ matrix.isa }}
+
+    steps:
+      - name: Set up Windows SDK
+        uses: emmettlu/setup-winsdk@v2
+        with:
+          version: 10.0.26100.0
+
+      - name: Set up MSVC
+        uses: emmettlu/setup-msvc@v2
+        with:
+          version: 143
+          atlmfc: true
+
+      - name: Check out build configuration
+        uses: actions/checkout@v6
+
+      - name: Checkout DXC
+        uses: actions/checkout@v6
+        with:
+          repository: microsoft/DirectXShaderCompiler
+          ref: ${{ env.DXC_REF }}
+          path: DirectXShaderCompiler
+          submodules: recursive
+
+      - name: Apply build patches
+        working-directory: DirectXShaderCompiler
+        run: git apply ../patches/msvc-build-flags.patch
+
+      - name: Build host TableGen tools
+        if: matrix.isa == 'AVX512'
+        working-directory: DirectXShaderCompiler
+        run: |
+          set "_CL_="
+          cmake -S . -B ../host -G Ninja -DCMAKE_BUILD_TYPE=Release ^
+            -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl ^
+            -C cmake/caches/PredefinedParams.cmake || exit /b 1
+          cmake --build ../host --parallel --target clang-tblgen llvm-tblgen || exit /b 1
+          >> "%GITHUB_ENV%" echo TABLEGEN_OPTIONS=-DCLANG_TABLEGEN=%GITHUB_WORKSPACE%/host/bin/clang-tblgen.exe -DLLVM_TABLEGEN=%GITHUB_WORKSPACE%/host/bin/llvm-tblgen.exe
+
+      - name: Configure
+        working-directory: DirectXShaderCompiler
+        run: |
+          cmake -S . -B ../build -G Ninja %TABLEGEN_OPTIONS% ^
+            -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl ^
+            -DCMAKE_BUILD_TYPE=%CONFIGURATION% ^
+            -DLLVM_INCLUDE_TESTS=OFF -DCLANG_INCLUDE_TESTS=OFF ^
+            -DHLSL_INCLUDE_TESTS=OFF -DSPIRV_BUILD_TESTS=OFF ^
+            -DENABLE_SPIRV_CODEGEN=%SPIRV% -DLLVM_ENABLE_ASSERTIONS=OFF ^
+            -DDXC_CMAKE_ENDS_INCLUDE="%GITHUB_WORKSPACE%/cmake/DxcMsvcEndsScrub.cmake" ^
+            -C cmake/caches/PredefinedParams.cmake
+
+      - name: Build
+        run: cmake --build build --parallel --target dxc dxcompiler dxv dxildll
+
+      - name: Stage binaries
+        run: |
+          mkdir artifact\dxc || exit /b 1
+          for %%F in (dxc.exe dxcompiler.dll) do copy /y "build\bin\%%F" artifact\dxc\ || exit /b 1
+          for %%F in (dxv.exe dxil.dll dxcompiler.lib dxcompiler.pdb dxc.pdb) do if exist "build\bin\%%F" copy /y "build\bin\%%F" artifact\dxc\ || exit /b 1
+          bun .github/scripts/write-build-info.js
+
+      - name: Set up AVX512 smoke test
+        if: matrix.isa == 'AVX512'
+        working-directory: ${{ runner.temp }}
+        run: |
+          set "kit=sde-external-10.13.1-2026-07-28-win"
+          curl.exe --fail --location --retry 3 "https://downloadmirror.intel.com/924984/%kit%.tar.xz" -o sde.tar.xz || exit /b 1
+          certutil -hashfile sde.tar.xz SHA256 | findstr /i 74e626ede09b0baa5011fc9e51b58627ea92c3fc0bae5fd7db34b490f335f651 || exit /b 1
+          7z x sde.tar.xz -bso0 || exit /b 1
+          7z x sde.tar -bso0 || exit /b 1
+          if not exist "%kit%\sde.exe" exit /b 1
+          >> "%GITHUB_ENV%" echo SDE_PATH=%RUNNER_TEMP%\%kit%\sde.exe
+
+      - name: Smoke test
+        run: |
+          if defined SDE_PATH set SMOKE_PREFIX="%SDE_PATH%" -skx --
+          %SMOKE_PREFIX% artifact\dxc\dxc.exe -help >nul || exit /b 1
+          %SMOKE_PREFIX% artifact\dxc\dxc.exe -T ps_6_0 -E main tests\smoke.hlsl -Fo "%RUNNER_TEMP%\smoke.dxil" || exit /b 1
+          if not exist "%RUNNER_TEMP%\smoke.dxil" exit /b 1
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: dxc-windows-x64-v143-${{ env.CONFIGURATION }}-${{ matrix.isa }}
+          path: artifact/dxc
+          if-no-files-found: error
+          retention-days: 30

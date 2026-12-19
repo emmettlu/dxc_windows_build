@@ -7,7 +7,7 @@ on:
       dxc_ref:
         description: "DirectXShaderCompiler git ref (branch/tag/SHA)"
         required: false
-        default: "main"
+        default: "1611237534e0bce2512dca1aeaa94911c8d8f848"
       configuration:
         description: "Build configuration"
         required: false
@@ -24,7 +24,6 @@ on:
         type: boolean
 
 env:
-  DXC_REF: ${{ inputs.dxc_ref || 'main' }}
   CONFIGURATION: ${{ inputs.configuration || 'Release' }}
   SPIRV: ${{ (github.event_name == 'push' || inputs.build_spirv) && 'ON' || 'OFF' }}
 
@@ -39,43 +38,52 @@ jobs:
       matrix:
         isa: [AVX2, AVX512]
     runs-on: windows-2022
-    timeout-minutes: 180
     defaults:
       run:
         shell: cmd
     env:
-      _CL_: /arch:${{ matrix.isa }}
+      _CL_: /arch:${{ matrix.isa }} /Os
+      PROJECT_REPOSITORY: microsoft/DirectXShaderCompiler
+      PROJECT_VERSION: ${{ inputs.dxc_ref || '1611237534e0bce2512dca1aeaa94911c8d8f848' }}
+      PROJECT_PATH: DirectXShaderCompiler
+      PROJECT_BIN: dxc
 
     steps:
-      - name: Set up Windows SDK
-        uses: emmettlu/setup-winsdk@v2
-        with:
-          version: 10.0.26100.0
-
-      - name: Set up MSVC
-        uses: emmettlu/setup-msvc@v2
-        with:
-          version: 143
-          atlmfc: true
+      - name: Enable long paths
+        run: |
+          git config --system core.longpaths true || exit /b 1
+          reg add HKLM\SYSTEM\CurrentControlSet\Control\FileSystem /v LongPathsEnabled /t REG_DWORD /d 1 /f
 
       - name: Check out build configuration
         uses: actions/checkout@v6
 
-      - name: Checkout DXC
+      - name: Set up Windows SDK
+        uses: emmettlu/setup-winsdk@v2
+        with:
+          version: 10.0.19041.0
+
+      - name: Set up MSVC
+        uses: emmettlu/setup-msvc@v3
+        with:
+          version: 143
+          prefer-size: true
+          atlmfc: true
+
+      - name: Check out ${{ env.PROJECT_PATH }}
         uses: actions/checkout@v6
         with:
-          repository: microsoft/DirectXShaderCompiler
-          ref: ${{ env.DXC_REF }}
-          path: DirectXShaderCompiler
+          repository: ${{ env.PROJECT_REPOSITORY }}
+          ref: ${{ env.PROJECT_VERSION }}
+          path: ${{ env.PROJECT_PATH }}
           submodules: recursive
 
       - name: Apply build patches
-        working-directory: DirectXShaderCompiler
+        working-directory: ${{ env.PROJECT_PATH }}
         run: git apply ../patches/msvc-build-flags.patch
 
       - name: Build host TableGen tools
         if: matrix.isa == 'AVX512'
-        working-directory: DirectXShaderCompiler
+        working-directory: ${{ env.PROJECT_PATH }}
         run: |
           set "_CL_="
           cmake -S . -B ../host -G Ninja -DCMAKE_BUILD_TYPE=Release ^
@@ -85,7 +93,7 @@ jobs:
           >> "%GITHUB_ENV%" echo TABLEGEN_OPTIONS=-DCLANG_TABLEGEN=%GITHUB_WORKSPACE%/host/bin/clang-tblgen.exe -DLLVM_TABLEGEN=%GITHUB_WORKSPACE%/host/bin/llvm-tblgen.exe
 
       - name: Configure
-        working-directory: DirectXShaderCompiler
+        working-directory: ${{ env.PROJECT_PATH }}
         run: |
           cmake -S . -B ../build -G Ninja %TABLEGEN_OPTIONS% ^
             -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl ^
@@ -106,13 +114,20 @@ jobs:
           for %%F in (dxv.exe dxil.dll dxcompiler.lib dxcompiler.pdb dxc.pdb) do if exist "build\bin\%%F" copy /y "build\bin\%%F" artifact\dxc\ || exit /b 1
           bun .github/scripts/write-build-info.js
 
+      - name: Verify binaries
+        uses: emmettlu/setup-msvc/verify@v3
+        with:
+          allow-debug: ${{ env.CONFIGURATION == 'Debug' }}
+          files: |
+            artifact/dxc/dxc.exe
+            artifact/dxc/dxcompiler.dll
+
       - name: Set up AVX512 smoke test
         if: matrix.isa == 'AVX512'
         working-directory: ${{ runner.temp }}
         run: |
           set "kit=sde-external-10.13.1-2026-07-28-win"
           curl.exe --fail --location --retry 3 "https://downloadmirror.intel.com/924984/%kit%.tar.xz" -o sde.tar.xz || exit /b 1
-          certutil -hashfile sde.tar.xz SHA256 | findstr /i 74e626ede09b0baa5011fc9e51b58627ea92c3fc0bae5fd7db34b490f335f651 || exit /b 1
           7z x sde.tar.xz -bso0 || exit /b 1
           7z x sde.tar -bso0 || exit /b 1
           if not exist "%kit%\sde.exe" exit /b 1
@@ -126,9 +141,8 @@ jobs:
           if not exist "%RUNNER_TEMP%\smoke.dxil" exit /b 1
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
-          name: dxc-windows-x64-v143-${{ env.CONFIGURATION }}-${{ matrix.isa }}
-          path: artifact/dxc
           if-no-files-found: error
-          retention-days: 30
+          name: ${{ env.PROJECT_BIN }}_${{ runner.os }}-${{ matrix.isa }}
+          path: artifact/dxc

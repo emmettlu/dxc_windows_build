@@ -67,6 +67,7 @@ jobs:
         with:
           version: 143
           prefer-size: true
+          release: ${{ env.CONFIGURATION == 'Release' }}
           atlmfc: true
 
       - name: Check out ${{ env.PROJECT_PATH }}
@@ -111,7 +112,8 @@ jobs:
         run: |
           mkdir artifact\dxc || exit /b 1
           for %%F in (dxc.exe dxcompiler.dll) do copy /y "build\bin\%%F" artifact\dxc\ || exit /b 1
-          for %%F in (dxv.exe dxil.dll dxcompiler.lib dxcompiler.pdb dxc.pdb) do if exist "build\bin\%%F" copy /y "build\bin\%%F" artifact\dxc\ || exit /b 1
+          for %%F in (dxv.exe dxil.dll dxcompiler.lib) do if exist "build\bin\%%F" copy /y "build\bin\%%F" artifact\dxc\ || exit /b 1
+          if /i not "%CONFIGURATION%"=="Release" for %%F in (dxcompiler.pdb dxc.pdb) do if exist "build\bin\%%F" copy /y "build\bin\%%F" artifact\dxc\ || exit /b 1
           bun .github/scripts/write-build-info.js
 
       - name: Verify binaries

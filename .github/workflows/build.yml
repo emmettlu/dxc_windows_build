@@ -85,9 +85,9 @@ jobs:
         if: matrix.isa == 'AVX512'
         working-directory: ${{ env.PROJECT_PATH }}
         run: |
-          set "_CL_="
+          set "MSVC_COMPILE_PARA="
           cmake -S . -B ../host -G Ninja -DCMAKE_BUILD_TYPE=Release ^
-            -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl ^
+            -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl "-DCMAKE_LINKER=%FILTERED_TOOLS%/x64/link.exe" ^
             -C cmake/caches/PredefinedParams.cmake || exit /b 1
           cmake --build ../host --parallel --target clang-tblgen llvm-tblgen || exit /b 1
           >> "%GITHUB_ENV%" echo TABLEGEN_OPTIONS=-DCLANG_TABLEGEN=%GITHUB_WORKSPACE%/host/bin/clang-tblgen.exe -DLLVM_TABLEGEN=%GITHUB_WORKSPACE%/host/bin/llvm-tblgen.exe
@@ -96,7 +96,7 @@ jobs:
         working-directory: ${{ env.PROJECT_PATH }}
         run: |
           cmake -S . -B ../build -G Ninja %TABLEGEN_OPTIONS% ^
-            -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl ^
+            -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl "-DCMAKE_LINKER=%FILTERED_TOOLS%/x64/link.exe" ^
             -DCMAKE_BUILD_TYPE=%CONFIGURATION% ^
             -DLLVM_INCLUDE_TESTS=OFF -DCLANG_INCLUDE_TESTS=OFF ^
             -DHLSL_INCLUDE_TESTS=OFF -DSPIRV_BUILD_TESTS=OFF ^
@@ -114,6 +114,9 @@ jobs:
           for %%F in (dxv.exe dxil.dll dxcompiler.lib) do if exist "build\bin\%%F" copy /y "build\bin\%%F" artifact\dxc\ || exit /b 1
           if /i not "%CONFIGURATION%"=="Release" for %%F in (dxcompiler.pdb dxc.pdb) do if exist "build\bin\%%F" copy /y "build\bin\%%F" artifact\dxc\ || exit /b 1
           bun .github/scripts/write-build-info.js
+
+      - name: Check linker invocation
+        run: if not exist "%FILTERED_TOOLS%\x64\link.exe.used" exit /b 1
 
       - name: Verify binaries
         uses: emmettlu/setup-msvc/verify@v3

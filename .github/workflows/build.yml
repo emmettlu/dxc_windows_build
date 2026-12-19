@@ -42,7 +42,6 @@ jobs:
       run:
         shell: cmd
     env:
-      _CL_: /arch:${{ matrix.isa }} /Os
       PROJECT_REPOSITORY: microsoft/DirectXShaderCompiler
       PROJECT_VERSION: ${{ inputs.dxc_ref || '1611237534e0bce2512dca1aeaa94911c8d8f848' }}
       PROJECT_PATH: DirectXShaderCompiler
@@ -66,8 +65,8 @@ jobs:
         uses: emmettlu/setup-msvc@v3
         with:
           version: 143
-          prefer-size: true
-          release: ${{ env.CONFIGURATION == 'Release' }}
+          compile-para: /arch:${{ matrix.isa }} /Os ${{ env.CONFIGURATION == 'Release' && '/GF' || '' }}
+          link-para: ${{ env.CONFIGURATION == 'Release' && '/DEBUG:NONE' || '' }}
           atlmfc: true
 
       - name: Check out ${{ env.PROJECT_PATH }}
